@@ -53,6 +53,8 @@ def main():
     ap.add_argument("--out_dir", default=str(OUT_DIR))
     ap.add_argument("--force", action="store_true", help="chay lai ca khi da co file ket qua")
     ap.add_argument("--dry_run", action="store_true")
+    ap.add_argument("--base_dir", default=None, help="thu muc goc du lieu (truyen xuong stage6 --base_dir)")
+    ap.add_argument("--stage5_dir", default=None, help="ghi de thu muc checkpoint cho moi mo hinh")
     ap.add_argument("--parallel", type=int, default=1, help="so lan chay cung luc (mac dinh 1)")
     ap.add_argument("--shards", type=int, default=1,
                     help="chia vi phishing thanh N manh; moi manh la 1 lan chay rieng, luu rieng (chay ngan, ngat/chay lai it mat cong)")
@@ -72,7 +74,9 @@ def main():
                     out = Path(a.out_dir) / f"results_{m}_seed{s}_mincost_{tag}.json"
                     cmd = [sys.executable, str(here / "stage6_adversarial_attacks.py"), "--model", m, "--ckpt_seed", str(s),
                            "--min_cost", "--attacks", *atks.split(), "--budgets", *map(str, budgets),
-                           "--tag", tag, "--stage5_dir", MODEL_DIRS[m]]
+                           "--tag", tag, "--stage5_dir", a.stage5_dir or MODEL_DIRS[m]]
+                    if a.base_dir:
+                        cmd += ["--base_dir", a.base_dir]
                     if a.shards > 1:
                         cmd += ["--shard", f"{k}/{a.shards}"]
                     if a.max_targets:
