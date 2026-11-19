@@ -46,6 +46,8 @@ METHODS = {
     "gatv2":         ("gatv2",     "model_gatv2_seed{s}.pt",     "stage5"),
     "peaegnn":       ("peaegnn",   "model_peaegnn_seed{s}.pt",   "stage5"),
     "advtrain_peae": ("peaegnn",   "model_advtrain_peae_seed{s}.pt", "defense"),
+    # PEAE-GNN ban giong bai: dac trung rieng -> chay RIENG voi --stage5_dir chua feat_stats.pt dang peae
+    "peae_paper":    ("peae_paper", "model_peae_paper_seed{s}.pt", "stage5"),
 }
 
 
@@ -82,6 +84,8 @@ def main():
     ap.add_argument("--chunk", type=int, default=32)
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
+    if "peae_paper" in a.methods and len(a.methods) > 1:
+        sys.exit("DUNG: peae_paper dung bo dac trung rieng; chay rieng (--methods peae_paper).")
 
     base = Path(a.d2base)
     s6._set_base(base)
@@ -153,7 +157,8 @@ def main():
                                    float(np.std([results["per_seed"][m][f"seed{s}"]["all"][key] for _, s in ks])))
                              for key in ("macro_f1", "pr_auc", "roc_auc", "rec_phishing", "prec_phishing",
                                          "mean_p_phishing_class", "mean_p_normal_class", "pred_phishing_rate", "recall_at_fpr10")}
-    (out / "stage8_zeroshot_d2.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+    out_name = "stage8_zeroshot_d2_peae_paper.json" if a.methods == ["peae_paper"] else "stage8_zeroshot_d2.json"
+    (out / out_name).write_text(json.dumps(results, indent=2), encoding="utf-8")
 
     pr = results["phishing_rate"]
     print(f"\n{'=' * 110}\n D2 zero-shot (toan bo {len(y_all)} target; ty le phishing = {100 * pr:.1f}% -> PR-AUC ngau nhien ~ {pr:.2f})\n{'=' * 110}")
@@ -165,7 +170,7 @@ def main():
     if ref:
         print("\nDoi chieu: test 2026 (Stage 5) macro-F1 / PR-AUC:  " + " | ".join(
             f"{k} {v['macro_f1']['mean']:.3f} / {v['pr_auc']['mean']:.3f}" for k, v in ref.items()))
-    print(f"\nSaved -> {out / 'stage8_zeroshot_d2.json'}")
+    print(f"\nSaved -> {out / out_name}")
 
 
 if __name__ == "__main__":
