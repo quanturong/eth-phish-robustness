@@ -230,7 +230,8 @@ def cmd_make_pool(args):
     train_ph = split[(split["partition"] == "train") & (split["label"] == 1)].reset_index(drop=True)
     if args.max_targets:
         train_ph = train_ph.head(args.max_targets)
-    print(f"Train phishing targets: {len(train_ph)} | variants/target: {args.variants} | cutoff T1={t1}")
+    pool_attacks = args.pool_attacks or KNOWN_ATTACKS
+    print(f"Train phishing targets: {len(train_ph)} | variants/target: {args.variants} | cutoff T1={t1} | attacks: {pool_attacks}")
 
     pool, skipped_invalid, skipped_none = [], 0, 0
     for _, row in tqdm(train_ph.iterrows(), total=len(train_ph), unit="tgt"):
@@ -243,7 +244,7 @@ def cmd_make_pool(args):
         last_real = s6._last_ts(raw_in)
         for v in range(args.variants):
             rng = np.random.default_rng([args.seed, zlib.crc32(addr.encode()), v, 7])
-            atk = str(rng.choice(KNOWN_ATTACKS))
+            atk = str(rng.choice(pool_attacks))
             b = int(rng.choice(POOL_BUDGETS))
             new, wal = s6.ATTACKS[atk](raw_in, addr, b, rng, c.pool)
             errs = s6.validate_new_txs(new, wal, addr, last_real, t1, b * s6.TXS_PER_UNIT[atk])
@@ -266,7 +267,7 @@ def cmd_make_pool(args):
     print("Theo tan cong:", dict(Counter(p["attack"] for p in pool)))
     out = out_dir / "adv_pool_train.pkl"
     with open(out, "wb") as f:
-        pickle.dump({"pool": pool, "T1": t1, "known": KNOWN_ATTACKS, "seed": args.seed}, f,
+        pickle.dump({"pool": pool, "T1": t1, "known": pool_attacks, "seed": args.seed}, f,
                     protocol=pickle.HIGHEST_PROTOCOL)
     print(f"Saved -> {out} ({out.stat().st_size / 1e6:.0f} MB)")
 
@@ -567,6 +568,8 @@ def main():
     p.add_argument("--max_targets", type=int, default=0)
     p.add_argument("--out", default=None); p.add_argument("--base_dir", default=None)
     p.add_argument("--stage5_dir", default=None)
+    p.add_argument("--pool_attacks", nargs="+", default=None,
+                   help="tan cong dung trong pool (mac dinh KNOWN_ATTACKS); ablation: them ADAPTIVE-STC-LV")
 
     t = sub.add_parser("train", help="huan luyen phong thu (Kaggle/GPU)")
     t.add_argument("--methods", nargs="+", required=True,
