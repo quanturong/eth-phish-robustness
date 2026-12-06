@@ -34,6 +34,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
 from sklearn.metrics import average_precision_score, f1_score, precision_recall_fscore_support, roc_auc_score
 from torch_geometric.loader import DataLoader
@@ -72,7 +73,16 @@ def to_pyg_variant(g: dict, st: dict, variant: str):
 
 
 class PEAEMeanPool(s5.PEAEGNNPaper):
-    """Giong PEAEGNNPaper, chi thay readout RTM top-3 bang mean pool tren moi node cua do thi."""
+    """Giong PEAEGNNPaper, chi thay readout RTM top-3 bang mean pool tren moi node cua do thi.
+
+    Them BatchNorm1d sau mean pool: voi Min-Max thuan, do thi K=2 co trung vi ~1.100 node va hau het node gan 0,
+    nen vector mean pool chi co do lon ~4e-4 (top-3 ~4e-2). Tin hieu van tach lop (AUC tung chieu toi 0,77) nhung
+    qua nho, ban khong BN ket o loss 0,693 va doan moi vi la binh thuong. BN chi chuan hoa thang do, khong them thong tin.
+    """
+    def __init__(self, in_dim=s5.PEAE_DIM, hid=128, **kw):
+        super().__init__(in_dim=in_dim, hid=hid, **kw)
+        self.pool_norm = nn.BatchNorm1d(hid)
+
     def forward(self, data):
         x, ei, batch = data.x, data.edge_index, data.batch
         ei, _ = remove_self_loops(ei)
@@ -80,7 +90,7 @@ class PEAEMeanPool(s5.PEAEGNNPaper):
         for conv in self.convs:
             x = F.relu(conv(x, ei))
         from torch_geometric.nn import global_mean_pool
-        return self.head(global_mean_pool(x, batch))
+        return self.head(self.pool_norm(global_mean_pool(x, batch)))
 
 
 def model_name(variant: str) -> str:
