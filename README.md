@@ -24,6 +24,7 @@ EthereumPhishingDetector/
 ├── stage8_crosscheck_D2.py            ← Zero-shot evaluation trên XBLOCK D2
 ├── stage9_k2_upgrade.py               ← Upgrade ego-graph K=1 → K=2
 ├── run_mincost_all.py                 ← Runner chi phí tối thiểu cho nhiều mô hình/seed
+├── peae_variants.py                   ← Biến thể PEAE (no_rt · clip · meanpool): train + tấn công lại (docs/HUONG_DAN_BIEN_THE_PEAE.md)
 │
 ├── tools/                             ← Scripts tổng hợp, phân tích, hỗ trợ
 │   ├── eval_stage5_rocauc.py          ← Tính ROC-AUC + metrics bổ sung
