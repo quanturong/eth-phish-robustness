@@ -48,7 +48,11 @@ except Exception:
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import stage5_train_baselines as s5          # noqa: E402
 
-VARIANTS = ("no_rt", "clip", "meanpool")
+VARIANTS = ("no_rt", "clip", "meanpool",                      # dot 1
+            "top1", "top10", "top30", "top100",                # dot 2: quet n cua readout RTM top-n (goc n=3)
+            "fresh30", "leafprune",                            # dot 2: loc do thi truoc khi tinh dac trung
+            "gatv2_leafprune")                                 # dot 2: cat node la tren GATv2 (kiem tra loi tat node la)
+FRESH_DAYS = 30
 RT_COLS = (16, 17)                            # RT_in, RT_out trong 24 dac trung (xem s5.peae_features_raw)
 KEEP_NO_RT = [c for c in range(s5.PEAE_DIM) if c not in RT_COLS]
 
@@ -62,8 +66,117 @@ GRIDS = {
 }
 
 
+# ── Bien doi do thi (dot 2) ──────────────────────────────────────────────────
+def _rebuild(g: dict, keep: np.ndarray):
+    """Giu cac node keep (mask bool), bo canh co dau mut bi loai, tinh lai 11 dac trung node giong k2._build_k2_ego."""
+    n = len(keep)
+    src, dst = g["edge_index"]
+    em = keep[src] & keep[dst]
+    new_id = -np.ones(n, dtype=np.int64); new_id[keep] = np.arange(int(keep.sum()))
+    s2, d2, ea = new_id[src[em]], new_id[dst[em]], g["edge_attr"][em]
+    m = int(keep.sum())
+    val, ts = ea[:, 0].astype(np.float64), ea[:, 1].astype(np.float64)
+    cin, cout = np.bincount(d2, minlength=m).astype(np.float64), np.bincount(s2, minlength=m).astype(np.float64)
+    sin, sout = np.bincount(d2, val, minlength=m), np.bincount(s2, val, minlength=m)
+    tmin, tmax = np.full(m, np.inf), np.full(m, -np.inf)
+    for e in (s2, d2):
+        np.minimum.at(tmin, e, ts); np.maximum.at(tmax, e, ts)
+    has = np.isfinite(tmin)
+    tmin, tmax = np.where(has, tmin, 0.0), np.where(has, tmax, 0.0)
+    uin = np.bincount(np.unique(np.stack([d2, s2], 1), axis=0)[:, 0], minlength=m) if len(s2) else np.zeros(m)
+    uout = np.bincount(np.unique(np.stack([s2, d2], 1), axis=0)[:, 0], minlength=m) if len(s2) else np.zeros(m)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        feats = np.stack([cin, cout, sin, sout,
+                          np.where(cin > 0, sin / np.maximum(cin, 1), 0.0), np.where(cout > 0, sout / np.maximum(cout, 1), 0.0),
+                          tmin, tmax, tmax - tmin, uin, uout], 1).astype(np.float64)
+    out = dict(g)
+    out.update({"target_idx": int(new_id[int(g["target_idx"])]),
+                "addresses": [a for a, k in zip(g["addresses"], keep) if k] if "addresses" in g else None,
+                "edge_index": np.stack([s2, d2]).astype(np.int64), "edge_attr": ea,
+                "node_features": feats, "n_nodes": m, "n_edges": int(em.sum())})
+    return out
+
+
+def _reachable(n, src, dst, start, keep):
+    """Node lien thong (vo huong) voi start, chi di qua node trong keep."""
+    adj = [[] for _ in range(n)]
+    for a, b in zip(src.tolist(), dst.tolist()):
+        if keep[a] and keep[b]:
+            adj[a].append(b); adj[b].append(a)
+    seen = np.zeros(n, dtype=bool); seen[start] = True; st = [start]
+    while st:
+        u = st.pop()
+        for v in adj[u]:
+            if not seen[v]:
+                seen[v] = True; st.append(v)
+    return seen
+
+
+def filter_fresh(g: dict, days: int = FRESH_DAYS):
+    """Bo doi tac TRUC TIEP cua vi dich ma 'tuoi' luc giao dich dau voi vi dich < days ngay
+    (tuoi = ts giao dich dau voi vi dich - ts giao dich som nhat cua doi tac trong do thi).
+    Moi tan cong Stage 6 dung vi gia moi tao -> tuoi 0. Sau do bo node khong con lien thong voi vi dich."""
+    n = int(g["node_features"].shape[0]); t = int(g["target_idx"])
+    src, dst = g["edge_index"]; ts = g["edge_attr"][:, 1].astype(np.float64)
+    first = np.full(n, np.inf)
+    np.minimum.at(first, src, ts); np.minimum.at(first, dst, ts)
+    contact = np.full(n, np.inf)
+    m1, m2 = dst == t, src == t
+    np.minimum.at(contact, src[m1], ts[m1]); np.minimum.at(contact, dst[m2], ts[m2])
+    keep = np.ones(n, dtype=bool)
+    nb = np.isfinite(contact); nb[t] = False
+    with np.errstate(invalid="ignore"):
+        keep[nb & ((contact - first) < days * 86400)] = False
+    keep &= _reachable(n, src, dst, t, keep)
+    return _rebuild(g, keep) if not keep.all() else g
+
+
+def prune_leaves(g: dict):
+    """Bo doi tac TRUC TIEP cua vi dich ma hang xom DUY NHAT la vi dich (node la quanh vi dich).
+    Vi gia cua TOH/TIH dung la loai node nay. (Cat moi node la cua ca do thi se bo 90-96% node vi hau het
+    node hop-2 la la, nen chi cat quanh vi dich.)"""
+    n = int(g["node_features"].shape[0]); t = int(g["target_idx"])
+    src, dst = g["edge_index"]
+    a, b = np.minimum(src, dst), np.maximum(src, dst)
+    pairs = np.unique(np.stack([a, b], 1)[a != b], axis=0)
+    deg = np.bincount(pairs.ravel(), minlength=n) if len(pairs) else np.zeros(n, dtype=np.int64)
+    adj_t = np.zeros(n, dtype=bool); adj_t[src[dst == t]] = True; adj_t[dst[src == t]] = True
+    keep = ~(adj_t & (deg == 1)); keep[t] = True
+    keep &= _reachable(n, src, dst, t, keep)
+    return _rebuild(g, keep) if not keep.all() else g
+
+
+def graph_tf(variant: str):
+    if variant == "fresh30":
+        return filter_fresh
+    if variant.endswith("leafprune"):
+        return prune_leaves
+    return None
+
+
+def is_gatv2(variant: str) -> bool:
+    return variant.startswith("gatv2")
+
+
+class PEAETopN(s5.PEAEGNNPaper):
+    """Giong PEAEGNNPaper, chi doi n cua readout RTM top-n."""
+    TOPN = 3
+
+    def __init__(self, in_dim=s5.PEAE_DIM, **kw):
+        super().__init__(in_dim=in_dim, topn=self.TOPN, **kw)
+
+
+def _topn_cls(n: int):
+    return type(f"PEAETop{n}", (PEAETopN,), {"TOPN": n})
+
+
 # ── Dac trung va mo hinh cua tung bien the ───────────────────────────────────
 def to_pyg_variant(g: dict, st: dict, variant: str):
+    tf = graph_tf(variant)
+    if tf is not None:
+        g = tf(g)
+    if is_gatv2(variant):
+        return s5.to_pyg(g, st)               # 9 dac trung slog + z-score nhu GATv2 goc
     d = s5.to_pyg_peae(g, st)                 # 24 dac trung, Min-Max theo train (giong ban goc)
     if variant == "no_rt":
         d.x = d.x[:, KEEP_NO_RT]
@@ -94,12 +207,20 @@ class PEAEMeanPool(s5.PEAEGNNPaper):
 
 
 def model_name(variant: str) -> str:
-    return f"peae_{variant}"
+    return variant if is_gatv2(variant) else f"peae_{variant}"
 
 
 def register(variant: str):
     """Dang ky bien the vao s5.MODELS (s6 dung chung dict nay) de dung lai train_one va run_min_cost."""
-    s5.MODELS[model_name(variant)] = PEAEMeanPool if variant == "meanpool" else s5.PEAEGNNPaper
+    if is_gatv2(variant):
+        cls = s5.GATv2Model
+    elif variant == "meanpool":
+        cls = PEAEMeanPool
+    elif variant.startswith("top"):
+        cls = _topn_cls(int(variant[3:]))
+    else:
+        cls = s5.PEAEGNNPaper
+    s5.MODELS[model_name(variant)] = cls
 
 
 @torch.no_grad()
@@ -133,7 +254,16 @@ def cmd_train(a):
             raw[part] = [raw[part][i] for i in idx]
     print(f"  train={len(raw['train'])} val={len(raw['val'])} test={len(raw['test'])}")
 
-    stats = s5.compute_peae_stats(raw["train"], log=False)     # Min-Max thuan theo train, nhu ban goc
+    tf = graph_tf(a.variant)
+    if tf is not None:                                         # loc do thi TRUOC khi tinh thong ke chuan hoa
+        t0 = time.time()
+        for part in ("train", "val", "test"):
+            raw[part] = [tf(g) for g in raw[part]]
+        print(f"  da bien doi do thi ({a.variant}) trong {(time.time() - t0) / 60:.1f} phut")
+    if is_gatv2(a.variant):
+        stats = s5.compute_feature_stats(raw["train"])        # slog + z-score nhu GATv2 goc
+    else:
+        stats = s5.compute_peae_stats(raw["train"], log=False)  # Min-Max thuan theo train, nhu ban goc
     torch.save(stats, out / "feat_stats.pt")
     (out / "variant.json").write_text(json.dumps({"variant": a.variant, "model": model_name(a.variant)}), encoding="utf-8")
 
@@ -145,6 +275,9 @@ def cmd_train(a):
     in_dim = ds["train"][0].x.size(1)
     print(f"  so dac trung dau vao: {in_dim}")
 
+    if is_gatv2(a.variant) and not a.keep_hparams:
+        a.bs, a.epochs = 64, 100                               # giong lan train GATv2 goc (stage5 mac dinh)
+        print("  GATv2: bs 64, toi da 100 epoch (giong ban goc)")
     res = {}
     for s in a.seeds:
         print(f"\n--- seed {s} ---")
@@ -168,6 +301,29 @@ def cmd_train(a):
     print(f"Saved -> {out / f'results_{model_name(a.variant)}.json'}")
 
 
+def _wrap_aging(s6, age_days: int):
+    """Boc moi tan cong: voi moi vi gia w, them 1 giao dich tu mot vi nap tien (cung moi) vao w, dat truoc
+    giao dich dau tien cua w age_days + 1 ngay. Chi phi them: 1 giao dich / vi gia (da tinh vao min_txs)
+    va thoi gian cho age_days ngay. Bo kiem tra so giao dich cua s6 se dem cac giao dich nay la 'khong hop le';
+    con so do chi de tham khao."""
+    def wrap(fn):
+        def f(raw, target, b, rng, pool, **kw):
+            new, wal = fn(raw, target, b, rng, pool, **kw)
+            first = {}
+            for t in new:
+                for w in (t["from"], t["to"]):
+                    if w in wal:
+                        first[w] = min(first.get(w, 1 << 62), int(t["timeStamp"]))
+            extra = []
+            for i, w in enumerate(sorted(first)):
+                funder = s6._fake_wallet(target + "::fund", i)
+                extra.append(s6._mk_tx(funder, w, int(1e15), first[w] - (age_days + 1) * 86400, s6._gp(rng, pool)))
+            return extra + new, wal
+        return f
+    for k in list(s6.ATTACKS):
+        s6.ATTACKS[k] = wrap(s6.ATTACKS[k])
+
+
 # ── attack (min_cost, dung lai Stage 6) ─────────────────────────────────────
 def cmd_attack(a):
     register(a.variant)
@@ -182,7 +338,13 @@ def cmd_attack(a):
     s6.STAGE6_DIR = out
     device = "cuda" if torch.cuda.is_available() else "cpu"
     stats = torch.load(sd / "feat_stats.pt", map_location="cpu", weights_only=True)
-    in_dim = len(KEEP_NO_RT) if a.variant == "no_rt" else s5.PEAE_DIM
+    if is_gatv2(a.variant):
+        in_dim = int(stats["node_mean"].numel())
+    else:
+        in_dim = len(KEEP_NO_RT) if a.variant == "no_rt" else s5.PEAE_DIM
+    if a.age_days:                                             # ke tan cong biet phong thu: "nuoi" vi gia truoc
+        _wrap_aging(s6, a.age_days)
+        print(f"Ke tan cong nuoi vi: moi vi gia nhan 1 giao dich nap tien {a.age_days} ngay truoc lan dau dung")
 
     split = pd.read_csv(k2.SPLIT_CSV)
     t_end = int(split["anchor_ts"].max()) + 10 * 365 * 24 * 3600
@@ -197,7 +359,7 @@ def cmd_attack(a):
         model.eval()
         for grp in a.groups:
             attacks, budgets = GRIDS[grp]
-            tag = f"{grp}{('_' + a.tag) if a.tag else ''}"
+            tag = f"{grp}{('_aged' + str(a.age_days)) if a.age_days else ''}{('_' + a.tag) if a.tag else ''}"
             f_out = out / f"results_{model_name(a.variant)}_seed{s}_mincost_{tag}.json"
             if f_out.exists() and not a.force:
                 print(f"Da co {f_out.name}, bo qua (dung --force de chay lai)"); continue
@@ -222,6 +384,7 @@ def main():
     t.add_argument("--bs", type=int, default=32)
     t.add_argument("--lr", type=float, default=1e-3)
     t.add_argument("--max_graphs", type=int, default=0, help="chi de chay thu: lay N do thi moi tap")
+    t.add_argument("--keep_hparams", action="store_true", help="GATv2: khong doi bs/epochs ve gia tri cua ban goc")
     k = sub.add_parser("attack")
     k.add_argument("--variant", choices=VARIANTS, required=True)
     k.add_argument("--stage5_dir", required=True, help="thu muc --out cua buoc train")
@@ -233,6 +396,8 @@ def main():
     k.add_argument("--out", default=None, help="mac dinh <stage5_dir>/stage6")
     k.add_argument("--tag", default="")
     k.add_argument("--force", action="store_true")
+    k.add_argument("--age_days", type=int, default=0,
+                   help="ke tan cong 'nuoi' vi gia: them 1 tx nap tien truoc N ngay (de vuot fresh30 dung 31)")
     a = ap.parse_args()
     cmd_train(a) if a.cmd == "train" else cmd_attack(a)
 
