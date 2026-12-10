@@ -50,8 +50,7 @@ import stage5_train_baselines as s5          # noqa: E402
 
 VARIANTS = ("no_rt", "clip", "meanpool",                      # dot 1
             "top1", "top10", "top30", "top100",                # dot 2: quet n cua readout RTM top-n (goc n=3)
-            "fresh30", "leafprune",                            # dot 2: loc do thi truoc khi tinh dac trung
-            "gatv2_leafprune")                                 # dot 2: cat node la tren GATv2 (kiem tra loi tat node la)
+            "fresh30", "leafprune")                            # dot 2: loc do thi truoc khi tinh dac trung
 FRESH_DAYS = 30
 RT_COLS = (16, 17)                            # RT_in, RT_out trong 24 dac trung (xem s5.peae_features_raw)
 KEEP_NO_RT = [c for c in range(s5.PEAE_DIM) if c not in RT_COLS]
@@ -149,13 +148,9 @@ def prune_leaves(g: dict):
 def graph_tf(variant: str):
     if variant == "fresh30":
         return filter_fresh
-    if variant.endswith("leafprune"):
+    if variant == "leafprune":
         return prune_leaves
     return None
-
-
-def is_gatv2(variant: str) -> bool:
-    return variant.startswith("gatv2")
 
 
 class PEAETopN(s5.PEAEGNNPaper):
@@ -175,8 +170,6 @@ def to_pyg_variant(g: dict, st: dict, variant: str):
     tf = graph_tf(variant)
     if tf is not None:
         g = tf(g)
-    if is_gatv2(variant):
-        return s5.to_pyg(g, st)               # 9 dac trung slog + z-score nhu GATv2 goc
     d = s5.to_pyg_peae(g, st)                 # 24 dac trung, Min-Max theo train (giong ban goc)
     if variant == "no_rt":
         d.x = d.x[:, KEEP_NO_RT]
@@ -207,14 +200,12 @@ class PEAEMeanPool(s5.PEAEGNNPaper):
 
 
 def model_name(variant: str) -> str:
-    return variant if is_gatv2(variant) else f"peae_{variant}"
+    return f"peae_{variant}"
 
 
 def register(variant: str):
     """Dang ky bien the vao s5.MODELS (s6 dung chung dict nay) de dung lai train_one va run_min_cost."""
-    if is_gatv2(variant):
-        cls = s5.GATv2Model
-    elif variant == "meanpool":
+    if variant == "meanpool":
         cls = PEAEMeanPool
     elif variant.startswith("top"):
         cls = _topn_cls(int(variant[3:]))
@@ -260,10 +251,7 @@ def cmd_train(a):
         for part in ("train", "val", "test"):
             raw[part] = [tf(g) for g in raw[part]]
         print(f"  da bien doi do thi ({a.variant}) trong {(time.time() - t0) / 60:.1f} phut")
-    if is_gatv2(a.variant):
-        stats = s5.compute_feature_stats(raw["train"])        # slog + z-score nhu GATv2 goc
-    else:
-        stats = s5.compute_peae_stats(raw["train"], log=False)  # Min-Max thuan theo train, nhu ban goc
+    stats = s5.compute_peae_stats(raw["train"], log=False)    # Min-Max thuan theo train, nhu ban goc
     torch.save(stats, out / "feat_stats.pt")
     (out / "variant.json").write_text(json.dumps({"variant": a.variant, "model": model_name(a.variant)}), encoding="utf-8")
 
@@ -275,9 +263,6 @@ def cmd_train(a):
     in_dim = ds["train"][0].x.size(1)
     print(f"  so dac trung dau vao: {in_dim}")
 
-    if is_gatv2(a.variant) and not a.keep_hparams:
-        a.bs, a.epochs = 64, 100                               # giong lan train GATv2 goc (stage5 mac dinh)
-        print("  GATv2: bs 64, toi da 100 epoch (giong ban goc)")
     res = {}
     for s in a.seeds:
         print(f"\n--- seed {s} ---")
@@ -338,10 +323,7 @@ def cmd_attack(a):
     s6.STAGE6_DIR = out
     device = "cuda" if torch.cuda.is_available() else "cpu"
     stats = torch.load(sd / "feat_stats.pt", map_location="cpu", weights_only=True)
-    if is_gatv2(a.variant):
-        in_dim = int(stats["node_mean"].numel())
-    else:
-        in_dim = len(KEEP_NO_RT) if a.variant == "no_rt" else s5.PEAE_DIM
+    in_dim = len(KEEP_NO_RT) if a.variant == "no_rt" else s5.PEAE_DIM
     if a.age_days:                                             # ke tan cong biet phong thu: "nuoi" vi gia truoc
         _wrap_aging(s6, a.age_days)
         print(f"Ke tan cong nuoi vi: moi vi gia nhan 1 giao dich nap tien {a.age_days} ngay truoc lan dau dung")
@@ -384,7 +366,6 @@ def main():
     t.add_argument("--bs", type=int, default=32)
     t.add_argument("--lr", type=float, default=1e-3)
     t.add_argument("--max_graphs", type=int, default=0, help="chi de chay thu: lay N do thi moi tap")
-    t.add_argument("--keep_hparams", action="store_true", help="GATv2: khong doi bs/epochs ve gia tri cua ban goc")
     k = sub.add_parser("attack")
     k.add_argument("--variant", choices=VARIANTS, required=True)
     k.add_argument("--stage5_dir", required=True, help="thu muc --out cua buoc train")
