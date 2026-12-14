@@ -54,7 +54,8 @@ VARIANTS = ("no_rt", "clip", "meanpool",                      # dot 1
             "feat_aug",                                        # dot 3 D: tang cuong RT/AFTS cua vi dich luc train
             "early7",                                          # dot 3 A: chi dung do thi trong 7 ngay dau cua vi dich
             "rt_count",                                        # dot 3 B: RT ty le -> so doi tac khac nhau
-            "dust")                                            # dot 3 C: bo giao dich < 0,001 ETH
+            "dust",                                            # dot 3 C: bo giao dich < 0,001 ETH
+            "top3")                                            # = PEAE goc (n=3); chi de chay tan cong moi tren checkpoint goc
 FRESH_DAYS = 30
 EARLY_DAYS = 7
 DUST_WEI = 1e15                               # 0,001 ETH
