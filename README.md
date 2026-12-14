@@ -24,7 +24,7 @@ EthereumPhishingDetector/
 ├── stage8_crosscheck_D2.py            ← Zero-shot evaluation trên XBLOCK D2
 ├── stage9_k2_upgrade.py               ← Upgrade ego-graph K=1 → K=2
 ├── run_mincost_all.py                 ← Runner chi phí tối thiểu cho nhiều mô hình/seed
-├── peae_variants.py                   ← Biến thể PEAE (no_rt · clip · meanpool): train + tấn công lại (docs/HUONG_DAN_BIEN_THE_PEAE.md)
+├── peae_variants.py                   ← Biến thể PEAE-GNN (đợt 1–3) + ensemble PEAE+GATv2: train + tấn công lại (xem mục Biến thể PEAE-GNN)
 │
 ├── tools/                             ← Scripts tổng hợp, phân tích, hỗ trợ
 │   ├── eval_stage5_rocauc.py          ← Tính ROC-AUC + metrics bổ sung
@@ -41,18 +41,12 @@ EthereumPhishingDetector/
 │   ├── crawl_normal_candidates.py     ← Stage 2 crawl Etherscan
 │   ├── prepare_dataset_bundle.py / prepare_kaggle_upload.py / host_dataset.py
 │   ├── make_stage7_bundle.py / package_results.py / diag_isolated.py
+│   └── peae_variants/                 ← Script chạy các đợt biến thể PEAE (run_*.sh, xem README trong thư mục)
 │
 ├── huggingface/                       ← HF dataset upload utilities
 │   ├── hf_prepare_staging.py          ← Nén raw txs thành tarballs
 │   ├── hf_upload.py                   ← Upload lên HF Dataset Hub
 │   └── README_dataset_HF.md           ← Dataset card trên HF
-│
-├── docs/                              ← Tài liệu, nhật ký, báo cáo
-│   ├── NhatKy_ThucNghiem_Stage5-8.md
-│   ├── NhatKy_ThucNghiem_Stage5-8 (2).md
-│   ├── BaoCao_SoLieu_Stage5_6.md
-│   ├── BaoCao_TomTat_25-10.docx       ← Báo cáo tiến độ 25/10
-│   └── CONG_VIEC_DA_LAM_Stage5_den_Stage8.md
 │
 └── archive/                           ← Mã nguồn cũ/thử nghiệm (xem archive/README.md)
     ├── stage5_train_baselines_paper*.py   ← Bản tái lập PEAE độc lập (đã merge)
@@ -158,8 +152,6 @@ python tools/build_metrics_report.py   # Build file MD tổng hợp
 
 ## 📊 Kết quả nổi bật
 
-Chi tiết trong `docs/BaoCao_TomTat_25-10.docx`:
-
 | Mô hình | Macro-F1 | Phishing Recall | ROC-AUC |
 |---------|---------|-----------------|---------|
 | GraphSAGE | 0.866 | 0.777 | 0.952 |
@@ -189,12 +181,39 @@ Phòng thủ (ASR trung bình ở 30/120/600 tx trên PEAE):
 
 ---
 
+## 🧪 Biến thể PEAE-GNN
+
+`peae_variants.py` train lại PEAE-GNN với đúng một thành phần thay đổi (3 seed: 42, 43, 44), rồi chạy lại tấn công min-cost của Stage 6 trên cùng tập test.
+
+| Đợt | Biến thể (`--variant`) | Thay đổi |
+|---|---|---|
+| 1 | `no_rt`, `clip`, `meanpool` | Bỏ 2 cột RT · kẹp đặc trưng về [0,1] · readout mean pool + BatchNorm |
+| 2 | `top1`, `top10`, `top30`, `top100` | Đổi n của readout RTM top-n (gốc n=3) |
+| 2 | `fresh30`, `leafprune` | Bỏ đối tác có tuổi < 30 ngày · bỏ node lá nối với ví đích |
+| 3 | `feat_aug`, `early7`, `rt_count`, `dust` | Tăng cường RT/AFTS lúc train · chỉ dùng 7 ngày đầu · RT → số đối tác · bỏ giao dịch < 0,001 ETH |
+| – | `top3` | Giống hệt PEAE gốc; dùng để nạp checkpoint gốc khi chạy tấn công mới |
+
+Kẻ tấn công thêm cho biến thể: `--age_days 31` (ví giả được nuôi trước), `--squeeze_days 7` (dồn giao dịch giả vào 7 ngày đầu), nhóm `adaptive_hv` (ADAPTIVE giá trị lớn), `adaptive_mw` (mỗi giao dịch một ví mới), `ada_tih` (ADAPTIVE + TIH, cho ensemble).
+
+```bash
+# Train 3 seed
+python peae_variants.py train  --variant V --pkl DATA/ethphishgraph2026_stage9_k2/ego_graph_k2_dataset.pkl --out results/peae_V
+# Tấn công min-cost (mặc định ADAPTIVE-STC-LV và TOH/TIH; thêm: --groups adaptive_hv stc mwr bph ...)
+python peae_variants.py attack --variant V --stage5_dir results/peae_V --base_dir DATA
+# Ensemble PEAE + GATv2 (báo phishing nếu một trong hai báo)
+python peae_variants.py ensemble_clean  --peae_dir P --gat_dir G --out results/ensemble --pkl ...
+python peae_variants.py ensemble_attack --peae_dir P --gat_dir G --out results/ensemble --base_dir DATA
+```
+
+- `DATA` là thư mục `EthPhishGraph-2026`. Kết quả ghi vào `results_peae_V.json` (hiệu năng sạch) và `stage6/results_peae_V_seed*_mincost_*.json` (tấn công).
+- Bước tấn công tự bỏ qua file đã có, nên bị ngắt có thể chạy lại.
+- Script chạy từng đợt: `tools/peae_variants/`.
+
+---
+
 ## 📝 Tài liệu
 
 - `README_PIPELINE.md` — chi tiết pipeline, thứ tự chạy
-- `docs/NhatKy_ThucNghiem_Stage5-8.md` — nhật ký thực nghiệm
-- `docs/BaoCao_TomTat_25-10.docx` — báo cáo tiến độ 25/10 (bản mới nhất)
-- `docs/BaoCao_SoLieu_Stage5_6.md` — bảng số liệu tổng hợp
 - `archive/README.md` — giải thích các file đã archive
 
 ## 🔗 Tài liệu tham khảo chính

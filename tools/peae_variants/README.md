@@ -1,6 +1,6 @@
 # Script chạy biến thể PEAE-GNN
 
-Code biến thể nằm ở `peae_variants.py` (gốc repo). Hướng dẫn chi tiết: `docs/HUONG_DAN_BIEN_THE_PEAE.md`.
+Code biến thể nằm ở `peae_variants.py` (gốc repo). Cách dùng lệnh `train` / `attack`: mục *Biến thể PEAE-GNN* trong `README.md` ở gốc repo.
 
 Biến môi trường:
 - `R`: thư mục dữ liệu/kết quả, mặc định `E:/EthereumPhishingDetection`. Thư mục này chứa `dataset/EthPhishGraph-2026/`, `stage5_peae_local/` và là nơi ghi `peae_variants/`.

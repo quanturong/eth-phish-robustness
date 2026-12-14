@@ -196,4 +196,3 @@ python tools/prepare_kaggle_upload.py
 5. **D2 lệch lớp** (phishing 56% / normal 94%), chỉ chạy mức A (zero-shot).
 6. **Chi phí tấn công** chỉ tính gas (0.00124 ETH/tx), chưa tính opportunity cost.
 
-Xem thêm: `docs/NhatKy_ThucNghiem_Stage5-8 (2).md` cho chi tiết đầy đủ.
